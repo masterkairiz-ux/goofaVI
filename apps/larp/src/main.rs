@@ -179,8 +179,8 @@ enum Command {
         /// Print one line per program and outcome.
         #[arg(long)]
         list: bool,
-        /// Worker threads (default: every logical core; with --pipelines
-        /// 3/4 of them, 2 to 24, fewer on low commit headroom).
+        /// Worker threads (up to 36, bounded by detected logical CPUs).
+        /// With --pipelines, defaults to 3/4 of cores, capped at 24 or 8 on AMD.
         #[arg(long)]
         jobs: Option<usize>,
     },
@@ -213,8 +213,9 @@ enum Command {
         /// Choose offline preparation. Without either flag, only translate shaders.
         #[arg(long, value_enum)]
         prepare_mode: Option<translate::PrepareMode>,
-        /// Worker threads. Pipeline checks default to 3/4 of logical CPUs,
-        /// capped at 24 (8 on AMD). Low memory can reduce concurrency.
+        /// Worker threads (up to 36, bounded by detected logical CPUs).
+        /// Pipeline checks default to 3/4 of cores, capped at 24 (8 on AMD);
+        /// low memory can reduce concurrency.
         #[arg(long)]
         jobs: Option<usize>,
     },

@@ -905,9 +905,10 @@ fn spawn_workers<'scope, 'env: 'scope>(
 /// processors). With `pipelines` each also has the host driver compile,
 /// which commits memory of its own: at most as many as a run's workers
 /// (three quarters of the processors, 2 to 24, at most 8 on an AMD card
-/// (`amd`), `larp_gpu::pipeline`; an explicit `jobs` 1 to 24, as
-/// `LARP_PIPELINE_WORKERS` is), and of those what the commit headroom
-/// allows (`slots`, `larp_gpu::pipeline::compile_slots`). At least one.
+/// (`amd`), `larp_gpu::pipeline`; an explicit `jobs` may use up to 36),
+/// and of those what the commit headroom allows (`slots`,
+/// `larp_gpu::pipeline::compile_slots`). At least one, never more than the
+/// available logical processors.
 fn worker_threads(
     jobs: Option<usize>,
     logical: usize,
@@ -915,8 +916,10 @@ fn worker_threads(
     amd: bool,
     slots: impl Fn(usize) -> usize,
 ) -> usize {
+    const MAX_WORKERS: usize = 36;
+    let logical = logical.clamp(1, MAX_WORKERS);
     if !pipelines {
-        return jobs.unwrap_or(logical).max(1);
+        return jobs.unwrap_or(logical).clamp(1, MAX_WORKERS).min(logical);
     }
     let wanted = jobs.map_or_else(
         || {
@@ -924,9 +927,9 @@ fn worker_threads(
             let n = (logical * 3 / 4).clamp(2, 24);
             if amd { n.min(8) } else { n }
         },
-        |j| j.clamp(1, 24),
+        |j| j.clamp(1, MAX_WORKERS).min(logical),
     );
-    slots(wanted).clamp(1, wanted)
+    slots(wanted).clamp(1, wanted).min(logical)
 }
 
 mod discovery;
@@ -1237,26 +1240,34 @@ mod tests {
     }
 
     #[test]
-    fn workers_making_pipelines_are_bounded_by_commit_headroom() {
+    fn worker_counts_respect_hardware_and_memory_limits() {
         // Translation alone: every logical processor, or as asked.
         assert_eq!(worker_threads(None, 32, false, false, |_| 1), 32);
         assert_eq!(worker_threads(Some(5), 32, false, false, |_| 1), 5);
+        assert_eq!(worker_threads(Some(36), 36, false, false, |_| 1), 36);
+        assert_eq!(worker_threads(Some(36), 24, false, false, |_| 1), 24);
+        assert_eq!(worker_threads(Some(36), 64, false, false, |_| 1), 36);
         // With pipelines: the runtime's worker count at most, then the
         // commit headroom's slots.
         assert_eq!(worker_threads(None, 32, true, false, |n| n), 24);
         assert_eq!(worker_threads(None, 8, true, false, |n| n), 6);
         assert_eq!(worker_threads(None, 32, true, false, |n| n.min(3)), 3);
         assert_eq!(worker_threads(Some(64), 32, true, false, |n| n.min(4)), 4);
-        // An explicit --jobs is held to the runtime's 24 workers at most too.
-        assert_eq!(worker_threads(Some(64), 32, true, false, |n| n), 24);
+        assert_eq!(worker_threads(Some(36), 36, true, false, |n| n.min(8)), 8);
+        // Explicit settings may use up to 36 detected processors.
+        assert_eq!(worker_threads(Some(64), 32, true, false, |n| n), 32);
+        assert_eq!(worker_threads(Some(36), 36, true, false, |n| n), 36);
+        assert_eq!(worker_threads(Some(36), 24, true, false, |n| n), 24);
         assert_eq!(worker_threads(Some(3), 32, true, false, |n| n), 3);
         assert_eq!(worker_threads(Some(0), 32, true, false, |_| 0), 1);
         assert_eq!(worker_threads(None, 1, false, false, |n| n), 1);
+        assert_eq!(worker_threads(Some(36), 1, true, false, |n| n), 1);
         // On an AMD card, 8 at most unless --jobs asks, as a run's workers.
         assert_eq!(worker_threads(None, 16, true, true, |n| n), 8);
         assert_eq!(worker_threads(None, 32, true, true, |n| n), 8);
         assert_eq!(worker_threads(None, 8, true, true, |n| n), 6);
-        assert_eq!(worker_threads(Some(12), 32, true, true, |n| n), 12);
+        assert_eq!(worker_threads(Some(36), 36, true, true, |n| n), 36);
+        assert_eq!(worker_threads(Some(36), 1, true, true, |n| n), 1);
         assert_eq!(worker_threads(None, 32, false, true, |n| n), 32);
     }
 }
