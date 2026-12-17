@@ -22,6 +22,8 @@ The CLI defaults to translation only. Full requests driver pipelines for eligibl
 
 Use the command map in AGENTS.md. Pass the ZIP to stage-playtest.ps1 and a private report path to -JsonOut. One local start must show frame progress, stable startup drain, 0 being made, pending_writes=0, clean exit and no remaining preparation load.
 
+The preparation pool targets 18 workers by default, capped by detected logical CPU availability and the hard maximum of 36. Pipeline preparation also reduces active workers when Windows commit or RAM headroom is low. The 18-worker default exceeds the prior conservative AMD setting of 8; AMD pipeline compilation may be unstable at this concurrency, so a warning is emitted and this setting remains unverified on RDNA 4. Compare cold runs with separate `LARP_CACHE_DIR` values and identical shader inputs, then verify a warm run reuses that run's cache. More workers are not automatically faster.
+
 ## Release evidence
 
 Pass the package directory and evidence JSON to release-check.ps1. Bind Full preparation, a prime and a distinct warm restart to the exact executables, shader replacements, settings, adapter and cache. Require zero shader misses and refused replacements. Eager mode needs a current manifest hit and positive manifest_skipped. Lazy mode needs a positive count of accepted disk loads. Combined queued and disk counts cannot prove reuse.
