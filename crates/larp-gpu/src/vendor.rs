@@ -669,6 +669,19 @@ mod tests {
     }
 
     #[test]
+    fn known_rdna4_adapters_are_eligible_for_translation() {
+        for id in [0x7550, 0x7590] {
+            let policy = defaults(AMD, id, false);
+            assert_eq!(policy.family, GpuFamily::Rdna4, "{id:#06x}");
+            assert!(policy.translation_supported, "{id:#06x}");
+        }
+
+        for id in [0x7551, 0x7591, 0xffff] {
+            assert!(!defaults(AMD, id, false).translation_supported, "{id:#06x}");
+        }
+    }
+
+    #[test]
     fn startup_journal_follows_the_selected_adapter() {
         for pci in [AMD, NVIDIA, 0x8086, 0x1234] {
             for wine in [false, true] {
