@@ -243,9 +243,8 @@ pub fn run(
     }
     let device = open_host(pipelines, larp_gpu::shader_cache::pipeline_host)?.map(|h| (h, host::stub_ps()));
     let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
-    let threads = worker_threads(
-        jobs, logical, pipelines, emit::host_is_amd(), larp_gpu::pipeline::compile_slots,
-    );
+    let threads = worker_threads(jobs, logical, pipelines, larp_gpu::pipeline::compile_slots);
+    warn_amd_pipeline_concurrency(emit::host_is_amd(), pipelines, threads);
     let seen = Mutex::new(HashSet::new());
     let total = Mutex::new(Tally::default());
     for root in &paths {
@@ -901,35 +900,39 @@ fn spawn_workers<'scope, 'env: 'scope>(
     Ok(())
 }
 
-/// How many threads translate (`jobs`, else every one of `logical`
-/// processors). With `pipelines` each also has the host driver compile,
-/// which commits memory of its own: at most as many as a run's workers
-/// (three quarters of the processors, 2 to 24, at most 8 on an AMD card
-/// (`amd`), `larp_gpu::pipeline`; an explicit `jobs` may use up to 36),
-/// and of those what the commit headroom allows (`slots`,
-/// `larp_gpu::pipeline::compile_slots`). At least one, never more than the
-/// available logical processors.
+/// Target 18 workers by default, or use `jobs` when specified. Clamp to
+/// detected processor availability, the hard limit, and memory headroom for
+/// host pipeline creation.
 fn worker_threads(
     jobs: Option<usize>,
     logical: usize,
     pipelines: bool,
-    amd: bool,
     slots: impl Fn(usize) -> usize,
 ) -> usize {
+    const DEFAULT_WORKERS: usize = 18;
     const MAX_WORKERS: usize = 36;
     let logical = logical.clamp(1, MAX_WORKERS);
-    if !pipelines {
-        return jobs.unwrap_or(logical).clamp(1, MAX_WORKERS).min(logical);
+    let wanted = jobs
+        .unwrap_or(DEFAULT_WORKERS)
+        .clamp(1, MAX_WORKERS)
+        .min(logical);
+    if pipelines {
+        slots(wanted).clamp(1, wanted).min(logical)
+    } else {
+        wanted
     }
-    let wanted = jobs.map_or_else(
-        || {
-            // AMD's compiler (`amdxc64`) crashed with more at once (larp #208).
-            let n = (logical * 3 / 4).clamp(2, 24);
-            if amd { n.min(8) } else { n }
-        },
-        |j| j.clamp(1, MAX_WORKERS).min(logical),
-    );
-    slots(wanted).clamp(1, wanted).min(logical)
+}
+
+fn amd_pipeline_concurrency_needs_warning(amd: bool, pipelines: bool, workers: usize) -> bool {
+    amd && pipelines && workers > 8
+}
+
+fn warn_amd_pipeline_concurrency(amd: bool, pipelines: bool, workers: usize) {
+    if amd_pipeline_concurrency_needs_warning(amd, pipelines, workers) {
+        eprintln!(
+            "Warning: {workers} concurrent AMD pipeline workers exceed the conservative 8-worker setting; driver compilation may be unstable."
+        );
+    }
 }
 
 mod discovery;
@@ -1240,34 +1243,30 @@ mod tests {
     }
 
     #[test]
-    fn worker_counts_respect_hardware_and_memory_limits() {
-        // Translation alone: every logical processor, or as asked.
-        assert_eq!(worker_threads(None, 32, false, false, |_| 1), 32);
-        assert_eq!(worker_threads(Some(5), 32, false, false, |_| 1), 5);
-        assert_eq!(worker_threads(Some(36), 36, false, false, |_| 1), 36);
-        assert_eq!(worker_threads(Some(36), 24, false, false, |_| 1), 24);
-        assert_eq!(worker_threads(Some(36), 64, false, false, |_| 1), 36);
-        // With pipelines: the runtime's worker count at most, then the
-        // commit headroom's slots.
-        assert_eq!(worker_threads(None, 32, true, false, |n| n), 24);
-        assert_eq!(worker_threads(None, 8, true, false, |n| n), 6);
-        assert_eq!(worker_threads(None, 32, true, false, |n| n.min(3)), 3);
-        assert_eq!(worker_threads(Some(64), 32, true, false, |n| n.min(4)), 4);
-        assert_eq!(worker_threads(Some(36), 36, true, false, |n| n.min(8)), 8);
-        // Explicit settings may use up to 36 detected processors.
-        assert_eq!(worker_threads(Some(64), 32, true, false, |n| n), 32);
-        assert_eq!(worker_threads(Some(36), 36, true, false, |n| n), 36);
-        assert_eq!(worker_threads(Some(36), 24, true, false, |n| n), 24);
-        assert_eq!(worker_threads(Some(3), 32, true, false, |n| n), 3);
-        assert_eq!(worker_threads(Some(0), 32, true, false, |_| 0), 1);
-        assert_eq!(worker_threads(None, 1, false, false, |n| n), 1);
-        assert_eq!(worker_threads(Some(36), 1, true, false, |n| n), 1);
-        // On an AMD card, 8 at most unless --jobs asks, as a run's workers.
-        assert_eq!(worker_threads(None, 16, true, true, |n| n), 8);
-        assert_eq!(worker_threads(None, 32, true, true, |n| n), 8);
-        assert_eq!(worker_threads(None, 8, true, true, |n| n), 6);
-        assert_eq!(worker_threads(Some(36), 36, true, true, |n| n), 36);
-        assert_eq!(worker_threads(Some(36), 1, true, true, |n| n), 1);
-        assert_eq!(worker_threads(None, 32, false, true, |n| n), 32);
+    fn worker_counts_default_to_eighteen_and_respect_hardware_and_memory_limits() {
+        assert_eq!(worker_threads(None, 32, false, |_| 1), 18);
+        assert_eq!(worker_threads(None, 8, false, |_| 1), 8);
+        assert_eq!(worker_threads(Some(5), 32, false, |_| 1), 5);
+        assert_eq!(worker_threads(Some(36), 36, false, |_| 1), 36);
+        assert_eq!(worker_threads(Some(36), 24, false, |_| 1), 24);
+        assert_eq!(worker_threads(Some(36), 64, false, |_| 1), 36);
+        assert_eq!(worker_threads(None, 32, true, |n| n), 18);
+        assert_eq!(worker_threads(None, 8, true, |n| n), 8);
+        assert_eq!(worker_threads(None, 32, true, |n| n.min(3)), 3);
+        assert_eq!(worker_threads(Some(36), 36, true, |n| n.min(8)), 8);
+        assert_eq!(worker_threads(Some(64), 32, true, |n| n), 32);
+        assert_eq!(worker_threads(Some(3), 32, true, |n| n), 3);
+        assert_eq!(worker_threads(Some(0), 32, true, |_| 0), 1);
+        assert_eq!(worker_threads(None, 1, false, |n| n), 1);
+        assert_eq!(worker_threads(Some(36), 1, true, |n| n), 1);
+        assert_eq!(worker_threads(None, 32, true, |n| n), 18);
+    }
+
+    #[test]
+    fn high_amd_pipeline_concurrency_is_warned() {
+        assert!(amd_pipeline_concurrency_needs_warning(true, true, 18));
+        assert!(!amd_pipeline_concurrency_needs_warning(true, true, 8));
+        assert!(!amd_pipeline_concurrency_needs_warning(false, true, 18));
+        assert!(!amd_pipeline_concurrency_needs_warning(true, false, 18));
     }
 }
