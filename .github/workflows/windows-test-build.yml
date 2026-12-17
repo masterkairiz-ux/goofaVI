@@ -1,0 +1,39 @@
+name: GoofaVI Windows test build
+
+on:
+  push:
+    branches:
+      - goofavi/rx9070xt-test-build
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Windows x64 portable test package
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install pnpm
+        run: npm install --global pnpm@11.21.0
+      - name: Build and verify portable package
+        run: .\scripts\build-release.ps1 -SkipInstaller -TargetDir "$env:RUNNER_TEMP\goofavi-target"
+      - name: Upload Windows test package
+        uses: actions/upload-artifact@v4
+        with:
+          name: goofavi-windows11-rx9070xt-test
+          path: |
+            dist/vodka-win64.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
